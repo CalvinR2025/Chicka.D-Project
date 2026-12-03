@@ -1,0 +1,5 @@
+These icons are rendered from Google's Noto Color Emoji
+(https://github.com/googlefonts/noto-emoji), an open-source emoji set.
+Keep this notice if you distribute the game, and check the licence terms in
+that repository (the font is under the SIL Open Font License 1.1; the emoji
+image files are under the Apache License 2.0).

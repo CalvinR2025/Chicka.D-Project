@@ -1,0 +1,25 @@
+.dub
+docs.json
+__dummy.html
+docs/
+/chicka_d_engine
+chicka_d_engine.so
+chicka_d_engine.dylib
+chicka_d_engine.dll
+libchicka_d_engine.a
+chicka_d_engine.a
+chicka_d_engine.lib
+chicka_d_engine-test-*
+*.exe
+*.pdb
+*.o
+*.obj
+*.lst
+
+# Generated at runtime (player settings)
+settings.cfg
+
+# Build and test output
+*.log
+*.ilk
+*.exp
