@@ -4,7 +4,9 @@ in vec2 fragTexCoord;
 in vec4 fragColor;
 out vec4 finalColor;
 
+uniform sampler2D texture0;
 uniform float uTime;
+uniform vec2 uResolution;
 
 float hash21(vec2 p)
 {
@@ -25,144 +27,57 @@ float noise2d(vec2 p)
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float segmentDistance(vec2 p, vec2 a, vec2 b)
-{
-    vec2 pa = p - a;
-    vec2 ba = b - a;
-    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.00001), 0.0, 1.0);
-    return length(pa - ba * h);
-}
-
-// Distance field for the tree's wireframe. Coordinates are normalized UVs.
-float treeDistance(vec2 p, float sway)
-{
-    // The whole canopy moves gently, with more movement near the fine tips.
-    p.x += sway * (0.25 + 0.75 * p.y);
-
-    float d = 10.0;
-    // Trunk and primary limbs.
-    d = min(d, segmentDistance(p, vec2(0.50, 1.08), vec2(0.50, 0.66)));
-    d = min(d, segmentDistance(p, vec2(0.50, 0.78), vec2(0.34, 0.53)));
-    d = min(d, segmentDistance(p, vec2(0.50, 0.78), vec2(0.67, 0.49)));
-    d = min(d, segmentDistance(p, vec2(0.50, 0.66), vec2(0.20, 0.39)));
-    d = min(d, segmentDistance(p, vec2(0.50, 0.66), vec2(0.81, 0.34)));
-    d = min(d, segmentDistance(p, vec2(0.34, 0.53), vec2(0.12, 0.31)));
-    d = min(d, segmentDistance(p, vec2(0.34, 0.53), vec2(0.38, 0.25)));
-    d = min(d, segmentDistance(p, vec2(0.67, 0.49), vec2(0.61, 0.22)));
-    d = min(d, segmentDistance(p, vec2(0.67, 0.49), vec2(0.91, 0.25)));
-    d = min(d, segmentDistance(p, vec2(0.20, 0.39), vec2(0.06, 0.17)));
-    d = min(d, segmentDistance(p, vec2(0.20, 0.39), vec2(0.29, 0.15)));
-    d = min(d, segmentDistance(p, vec2(0.81, 0.34), vec2(0.72, 0.12)));
-    d = min(d, segmentDistance(p, vec2(0.81, 0.34), vec2(0.97, 0.12)));
-    d = min(d, segmentDistance(p, vec2(0.38, 0.25), vec2(0.31, 0.08)));
-    d = min(d, segmentDistance(p, vec2(0.61, 0.22), vec2(0.57, 0.06)));
-    // Fine twigs extending from the outer branches.
-    d = min(d, segmentDistance(p, vec2(0.12, 0.31), vec2(0.03, 0.27)));
-    d = min(d, segmentDistance(p, vec2(0.29, 0.15), vec2(0.22, 0.07)));
-    d = min(d, segmentDistance(p, vec2(0.72, 0.12), vec2(0.78, 0.04)));
-    d = min(d, segmentDistance(p, vec2(0.97, 0.12), vec2(0.99, 0.04)));
-    return d;
-}
-
-float tipGlow(vec2 p, vec2 tip, float radius)
-{
-    float d = length(p - tip);
-    return exp(-d * d / max(radius * radius, 0.00001));
-}
-
 void main()
 {
     vec2 uv = fragTexCoord;
-    float time = uTime;
-    float slowTime = time * 0.45;
+    vec2 pixel = 1.0 / max(uResolution, vec2(1.0));
+    vec4 source = texture(texture0, uv);
+    vec3 base = source.rgb;
 
-    vec3 color = mix(vec3(0.012, 0.006, 0.026),
-                     vec3(0.035, 0.012, 0.065),
-                     smoothstep(0.0, 1.0, uv.y));
+    // Pull a tiny amount of red/cyan separation from the bright branch pixels.
+    // This is deliberately restrained; it enhances the hand-drawn canopy rather
+    // than replacing it with a synthetic tree or blurring the menu composition.
+    vec3 split = vec3(
+        texture(texture0, uv - vec2(pixel.x * 1.15, 0.0)).r,
+        base.g,
+        texture(texture0, uv + vec2(pixel.x * 1.15, 0.0)).b
+    );
+    float luminance = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    float branchMask = smoothstep(0.055, 0.24, luminance);
+    vec3 color = mix(base, split, 0.13 * branchMask);
 
-    // Low-contrast drifting light behind the canopy.
-    vec2 bloomA = vec2(0.20 + 0.07 * sin(slowTime * 0.7), 0.34);
-    vec2 bloomB = vec2(0.82 + 0.05 * cos(slowTime * 0.6), 0.56);
-    float ambientA = exp(-dot((uv - bloomA) * vec2(1.0, 1.1),
-                              (uv - bloomA) * vec2(1.0, 1.1)) * 9.0);
-    float ambientB = exp(-dot((uv - bloomB) * vec2(1.0, 1.2),
-                              (uv - bloomB) * vec2(1.0, 1.2)) * 10.0);
-    color += ambientA * vec3(0.035, 0.012, 0.075);
-    color += ambientB * vec3(0.012, 0.025, 0.070);
+    // A compact four-tap bloom catches bright branch edges and sparkle cores.
+    vec3 bloom = vec3(0.0);
+    bloom += texture(texture0, uv + vec2(pixel.x * 2.2, 0.0)).rgb;
+    bloom += texture(texture0, uv - vec2(pixel.x * 2.2, 0.0)).rgb;
+    bloom += texture(texture0, uv + vec2(0.0, pixel.y * 2.2)).rgb;
+    bloom += texture(texture0, uv - vec2(0.0, pixel.y * 2.2)).rgb;
+    bloom *= 0.25;
+    float bloomMask = smoothstep(0.075, 0.34,
+        dot(bloom, vec3(0.2126, 0.7152, 0.0722)));
+    color += bloom * bloomMask * vec3(0.035, 0.048, 0.075);
 
-    float sway = sin(time * 0.72) * 0.012 + sin(time * 1.13 + 1.4) * 0.006;
+    // Slow ambient light drifts through the clearing, strongest away from the UI.
+    float drift = uTime * 0.055;
+    vec2 hazeA = vec2(0.16 + 0.035 * sin(drift), 0.42);
+    vec2 hazeB = vec2(0.86 + 0.04 * cos(drift * 0.83), 0.63);
+    float haze = exp(-dot((uv - hazeA) * vec2(1.0, 1.15),
+                          (uv - hazeA) * vec2(1.0, 1.15)) * 8.0);
+    haze += exp(-dot((uv - hazeB) * vec2(1.0, 1.2),
+                     (uv - hazeB) * vec2(1.0, 1.2)) * 9.0);
+    color += haze * vec3(0.007, 0.018, 0.032);
 
-    // Electrical activity gathers around the outer branch tips.
-    float tips = 0.0;
-    tips += tipGlow(uv, vec2(0.03 + sway, 0.27), 0.075);
-    tips += tipGlow(uv, vec2(0.22 + sway, 0.07), 0.070);
-    tips += tipGlow(uv, vec2(0.31 + sway, 0.08), 0.065);
-    tips += tipGlow(uv, vec2(0.57 + sway, 0.06), 0.070);
-    tips += tipGlow(uv, vec2(0.78 + sway, 0.04), 0.075);
-    tips += tipGlow(uv, vec2(0.99 + sway, 0.04), 0.070);
-    tips += tipGlow(uv, vec2(0.91 + sway, 0.25), 0.065);
+    // Fine animated grain and a slow scan shimmer add a little shader character
+    // while leaving the central title/button area clean and readable.
+    float grain = noise2d(uv * uResolution * 0.42 + vec2(uTime * 2.0, -uTime)) - 0.5;
+    color += grain * 0.006;
+    float scan = 0.5 + 0.5 * sin(uv.y * uResolution.y * 0.34 - uTime * 0.8);
+    color += (scan - 0.5) * 0.004 * vec3(0.45, 0.75, 1.0);
 
-    float electricalPulse = 0.5 + 0.5 * sin(time * 3.2 + tips * 2.0);
-    float localNoise = noise2d(uv * vec2(34.0, 22.0) + vec2(time * 2.4, -time * 1.7));
-    float distortion = tips * (0.0025 + 0.0045 * electricalPulse)
-                     * (0.45 + 0.55 * localNoise);
-
-    // Warp the sample position near the tips to create a rippling electric field.
-    vec2 electricUV = uv;
-    electricUV.x += sin(uv.y * 95.0 + time * 12.0) * distortion;
-    electricUV.y += cos(uv.x * 82.0 - time * 10.0) * distortion * 0.55;
-
-    float d = treeDistance(electricUV, sway);
-    float dRed = treeDistance(electricUV + vec2(-0.0045, 0.0008), sway);
-    float dBlue = treeDistance(electricUV + vec2(0.0045, -0.0008), sway);
-
-    // Pronounced RGB split: separate red and blue branch fringes around a bright cyan core.
-    float redLine = exp(-dRed * 310.0);
-    float greenLine = exp(-d * 390.0);
-    float blueLine = exp(-dBlue * 310.0);
-    float broadBloom = exp(-d * 34.0);
-    float tightGlow = exp(-d * 105.0);
-
-    color.r += redLine * 0.42 + broadBloom * 0.075;
-    color.g += greenLine * 0.58 + broadBloom * 0.105;
-    color.b += blueLine * 0.72 + broadBloom * 0.17;
-    color += tightGlow * vec3(0.055, 0.16, 0.22);
-
-    // Electrical arcs flicker outward from the branch tips.
-    float arcWave = abs(sin((uv.x * 58.0 + uv.y * 91.0) + time * 13.0
-                            + localNoise * 5.0));
-    float arc = smoothstep(0.965, 1.0, arcWave) * tips;
-    float arcFlicker = 0.35 + 0.65 * sin(time * 17.0 + localNoise * 9.0) * 0.5 + 0.325;
-    color += arc * arcFlicker * vec3(0.10, 0.52, 0.85);
-
-    // Strong tip bloom simulates light bleeding into nearby pixels.
-    float tipBloom = tips * (0.35 + 0.65 * electricalPulse);
-    color += tipBloom * vec3(0.12, 0.38, 0.62);
-    color += pow(max(tipBloom, 0.0), 2.0) * vec3(0.24, 0.55, 0.72);
-
-    // Small independent glints at the terminal twigs.
-    float glint = 0.0;
-    glint += tipGlow(uv, vec2(0.03 + sway, 0.27), 0.010);
-    glint += tipGlow(uv, vec2(0.22 + sway, 0.07), 0.009);
-    glint += tipGlow(uv, vec2(0.57 + sway, 0.06), 0.010);
-    glint += tipGlow(uv, vec2(0.78 + sway, 0.04), 0.010);
-    glint += tipGlow(uv, vec2(0.99 + sway, 0.04), 0.009);
-    color += glint * (0.45 + 0.55 * electricalPulse) * vec3(0.48, 0.82, 1.0);
-
-    // Sparse background particles.
-    vec2 grid = uv * vec2(88.0, 54.0);
-    vec2 cell = floor(grid);
-    vec2 local = fract(grid) - 0.5;
-    float rnd = hash21(cell);
-    vec2 offset = vec2(hash21(cell + 13.1), hash21(cell + 31.7)) - 0.5;
-    float starD = length(local - offset * 0.65);
-    float star = (1.0 - smoothstep(0.015, 0.05, starD)) * step(0.995, rnd);
-    star *= 0.25 + 0.75 * (0.5 + 0.5 * sin(time * 1.8 + rnd * 6.2831));
-    color += star * vec3(0.16, 0.22, 0.32);
-
-    // Keep menu edges dark enough for readable title and buttons.
-    float vignette = 1.0 - 0.20 * smoothstep(0.32, 0.88, length((uv - 0.5) * vec2(1.45, 1.0)));
+    // Keep the open centre dark and high contrast for the original menu layout.
+    float edge = length((uv - 0.5) * vec2(1.42, 1.0));
+    float vignette = 1.0 - 0.15 * smoothstep(0.34, 0.9, edge);
     color *= vignette;
 
-    finalColor = vec4(clamp(color, 0.0, 1.0), 1.0) * fragColor;
+    finalColor = vec4(clamp(color, 0.0, 1.0), source.a) * fragColor;
 }
